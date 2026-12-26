@@ -19,27 +19,33 @@ jobs:
     steps:
       - name: Compare Versions
         id: compare
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUESTED: ${{ github.event.inputs.ort_version }}
         run: |
-          # Get latest release from microsoft/onnxruntime
-          LATEST_ORT=$(curl -s https://api.github.com/repos/microsoft/onnxruntime/releases/latest | jq -r .tag_name)
-
-          # If manual version provided, use it
-          if [ "${{ github.event.inputs.ort_version }}" != "" ]; then
-            LATEST_ORT="${{ github.event.inputs.ort_version }}"
+          # Signed-in requests, and a failed one stops here. The anonymous API is rate
+          # limited per runner address: it answered null on 2026-12-01, and that was
+          # built and released as a version, "null", marked as the latest release.
+          ORT_VERSION="$REQUESTED"
+          if [ -z "$ORT_VERSION" ]; then
+            ORT_VERSION=$(gh api repos/microsoft/onnxruntime/releases/latest --jq '.tag_name // empty')
+          fi
+          if [[ "$ORT_VERSION" != v[0-9]* ]]; then
+            echo "::error::Not an ONNX Runtime version: '$ORT_VERSION'"
+            exit 1
           fi
 
-          # Get latest release from current repo
-          # Note: If no releases exist, this might fail or return null. Handle it.
-          CURRENT_RELEASE=$(curl -s https://api.github.com/repos/${{ github.repository }}/releases/latest | jq -r .tag_name || echo "none")
+          # Every release counts, not only the latest one: a build takes over an hour
+          RELEASES=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[] | select(.draft | not) | .tag_name')
 
-          echo "Latest ORT available: $LATEST_ORT"
-          echo "Current repository release: $CURRENT_RELEASE"
+          echo "ORT version: $ORT_VERSION"
+          echo "Released here:" $RELEASES
 
-          if [ "$LATEST_ORT" != "$CURRENT_RELEASE" ] || [ "${{ github.event_name }}" == "workflow_dispatch" ]; then
-            echo "should_build=true" >> $GITHUB_OUTPUT
-            echo "ort_version=$LATEST_ORT" >> $GITHUB_OUTPUT
-          else
+          if [ "$GITHUB_EVENT_NAME" != "workflow_dispatch" ] && grep -qxF "$ORT_VERSION" <<< "$RELEASES"; then
             echo "should_build=false" >> $GITHUB_OUTPUT
+          else
+            echo "should_build=true" >> $GITHUB_OUTPUT
+            echo "ort_version=$ORT_VERSION" >> $GITHUB_OUTPUT
           fi
 
   build_windows:
